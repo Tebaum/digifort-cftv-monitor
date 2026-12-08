@@ -147,18 +147,22 @@ def gerar_dashboard_html(
                 }
             unidades_stats[uid]["offline_cams"].append(cam)
 
+            badge_novo = '<span class="badge-novo">NOVO</span>' if cam.get("mudou_agora") else ""
+            tempo_off = html.escape(cam.get("tempo_formatado", "Agora"))
+
             linhas_offline_html.append(f"""
             <tr data-grupo="{g_esc}">
                 <td><span class="pill-grupo">{g_esc}</span></td>
                 <td>{html.escape(cam['unidade_grupo'])}</td>
-                <td><strong>{html.escape(cam['camera'])}</strong></td>
+                <td><strong>{html.escape(cam['camera'])}</strong>{badge_novo}</td>
                 <td>{html.escape(cam['descricao'])}</td>
                 <td><code>{html.escape(cam['modelo'])}</code></td>
                 <td><span class="status-badge status-off">OFFLINE</span></td>
+                <td><strong>{tempo_off}</strong></td>
                 <td>{cam['dias_gravados']:.1f} d</td>
             </tr>
             """)
-
+            
         for cam in info["falso_online_sem_gravacao"]:
             incidentes_criticos_html.append(f"""
             <div class="alert-box alert-crit" data-grupo="{g_esc}">
@@ -209,7 +213,7 @@ def gerar_dashboard_html(
     tabela_offline = (
         "\n".join(linhas_offline_html)
         if linhas_offline_html
-        else '<tr><td colspan="7" class="empty-row">Nenhuma câmera offline registrada nesta auditoria.</td></tr>'
+        else '<tr><td colspan="8" class="empty-row">Nenhuma câmera offline registrada nesta auditoria.</td></tr>'
     )
 
     tabela_retencao = (
@@ -272,6 +276,7 @@ def gerar_dashboard_html(
   .ia-table-wrap {{ margin: 10px 0 18px; background: #0f172a66; }}
   .ia-item {{ margin: 6px 0; padding-left: 8px; }}
   code {{ background: #0f172a; padding: 2px 6px; border-radius: 4px; font-size: 0.82rem; }}
+  .badge-novo {{ background: #38bdf833; color: #7dd3fc; border: 1px solid #38bdf866; padding: 1px 6px; border-radius: 4px; font-size: 0.7rem; font-weight: 700; margin-left: 6px; }}
 </style>
 </head>
 <body>
@@ -312,7 +317,7 @@ def gerar_dashboard_html(
     <table>
       <thead>
         <tr>
-          <th>Grupo</th><th>Unidade</th><th>Câmera</th><th>Descrição</th><th>Modelo</th><th>Status</th><th>Retenção</th>
+          <th>Grupo</th><th>Unidade</th><th>Câmera</th><th>Descrição</th><th>Modelo</th><th>Status</th><th>Duração</th><th>Retenção</th>
         </tr>
       </thead>
       <tbody>{tabela_offline}</tbody>
