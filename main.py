@@ -1,3 +1,4 @@
+import sys
 import json
 import webbrowser
 from pathlib import Path
@@ -10,6 +11,7 @@ from tools.dashboard_html import gerar_dashboard_html
 
 def run():
     load_dotenv()
+    headless = "--headless" in sys.argv
 
     print("1. Coletando telemetria da API HTTP do servidor Digifort...")
     tool = DigifortStatusTool()
@@ -21,8 +23,10 @@ def run():
         print("Execução abortada para evitar geração de relatório sem dados reais.")
         return
 
+    qtd_mudancas = dados_dict.get("total_mudancas_desde_ultima_coleta", 0)
     agora = datetime.now().strftime("%d/%m/%Y - %H:%M")
-    print(f"2. Coleta concluída com sucesso ({agora}). Iniciando análise dos agentes...")
+    print(f"2. Coleta concluída ({agora}) | Mudanças de estado detectadas: {qtd_mudancas}")
+    print("   Iniciando análise dos agentes...")
 
     resultado = None
     parecer_ia = ""
@@ -57,7 +61,9 @@ def run():
     else:
         print(f"\n3. Dashboard de contingência gerado em '{arquivo_html}'!")
 
-    webbrowser.open(Path(arquivo_html).resolve().as_uri())
+    if not headless:
+        webbrowser.open(Path(arquivo_html).resolve().as_uri())
+
     return resultado
 
 

@@ -6,6 +6,8 @@ from requests.auth import HTTPBasicAuth
 from typing import Type
 from pydantic import BaseModel, Field
 from crewai.tools import BaseTool
+from core.state_store import StateStore, formatar_duracao
+from core.schemas import EventoTelemetria
 
 
 class DigifortMonitorInput(BaseModel):
@@ -24,7 +26,7 @@ class DigifortStatusTool(BaseTool):
     description: str = (
         "Consulta a API HTTP de um servidor Digifort Enterprise (GetCameras, GetStatus e GetGroups), "
         "cruza metadados de descrição e hierarquia de grupos com telemetria de conexão, "
-        "gravação ativa e dias de retenção em disco."
+        "gravação ativa, retenção em disco e histórico de estado (MTTR/Delta)."
     )
     args_schema: Type[BaseModel] = DigifortMonitorInput
 
@@ -111,6 +113,7 @@ class DigifortStatusTool(BaseTool):
 
         mapa_metadados = {
             cam.get("Name", "").strip(): {
+                "id": cam.get("ID", cam.get("Name", "")).strip(),
                 "descricao": cam.get("Description", "").strip(),
                 "grupo_id": cam.get("Group", "SEM_GRUPO").strip(),
                 "modelo": cam.get("Model", "").strip(),
@@ -135,64 +138,111 @@ class DigifortStatusTool(BaseTool):
         )
 
         filtro = grupo_filtro.upper().strip()
+        store = StateStore()
+        eventos_delta = []
 
-        for st in cameras_status:
-            nome = st.get("Name", "").strip()
-            meta = mapa_metadados.get(
-                nome, {"descricao": "N/D", "grupo_id": "SEM_GRUPO", "modelo": "N/D"}
-            )
-            grupo_id = meta["grupo_id"]
-            info_grupo = mapa_grupos.get(
-                grupo_id, {"raiz": "GERAL", "caminho_completo": grupo_id}
-            )
-            grupo_raiz = info_grupo["raiz"]
+        try:
+            for st in cameras_status:
+                nome = st.get("Name", "").strip()
+                meta = mapa_metadados.get(
+                    nome, {"id": nome, "descricao": "N/D", "grupo_id": "SEM_GRUPO", "modelo": "N/D"}
+                )
+                grupo_id = meta["grupo_id"]
+                info_grupo = mapa_grupos.get(
+                    grupo_id, {"raiz": "GERAL", "caminho_completo": grupo_id}
+                )
+                grupo_raiz = info_grupo["raiz"]
 
-            if filtro != "TODOS" and filtro not in info_grupo["caminho_completo"].upper():
-                continue
+                if filtro != "TODOS" and filtro not in info_grupo["caminho_completo"].upper():
+                    continue
 
-            ativa = bool(st.get("Active", False))
-            working = bool(st.get("Working", False))
-            config_gravar = bool(st.get("ConfiguredToRecord", False))
-            gravando = bool(st.get("WrittingToDisk", False))
-            fps = st.get("RecordingFPS", 0)
+                ativa = bool(st.get("Active", False))
+                working = bool(st.get("Working", False))
+                config_gravar = bool(st.get("ConfiguredToRecord", False))
+                gravando = bool(st.get("WrittingToDisk", False))
+                fps = st.get("RecordingFPS", 0)
 
-            horas_gravadas = float(st.get("RecordingHours", 0) or 0)
-            horas_estimadas = float(st.get("RecordingHoursEstimative", 0) or 0)
-            dias_gravados = round(horas_gravadas / 24.0, 1)
-            dias_estimados = round(horas_estimadas / 24.0, 1)
+                horas_gravadas = float(st.get("RecordingHours", 0) or 0)
+                horas_estimadas = float(st.get("RecordingHoursEstimative", 0) or 0)
+                dias_gravados = round(horas_gravadas / 24.0, 1)
+                dias_estimados = round(horas_estimadas / 24.0, 1)
 
-            resumo[grupo_raiz]["total_monitoradas"] += 1
+                if not ativa:
+                    status_atual = "DESATIVADA"
+                elif not working:
+                    status_atual = "OFFLINE"
+                elif config_gravar and not gravando:
+                    status_atual = "FALSO_ONLINE"
+                elif config_gravar and dias_gravados < min_dias_retencao:
+                    status_atual = "RETENCAO_BAIXA"
+                else:
+                    status_atual = "ONLINE"
 
-            registro = {
-                "camera": nome,
-                "descricao": meta["descricao"],
-                "unidade_grupo": info_grupo["caminho_completo"],
-                "grupo_id": grupo_id,
-                "total_cameras_no_grupo": totais_por_grupo[grupo_id],
-                "modelo": meta["modelo"],
-                "dias_gravados": dias_gravados,
-                "dias_estimados_meta": dias_estimados,
-                "horas_gravadas": horas_gravadas,
-            }
+                status_ant, mins_estado, mudou_agora = store.registrar_e_comparar(
+                    camera_id=meta["id"],
+                    unidade=info_grupo["caminho_completo"],
+                    nome=nome,
+                    novo_status=status_atual,
+                )
+                tempo_fmt = formatar_duracao(mins_estado)
 
-            if not ativa:
-                resumo[grupo_raiz]["desativadas_no_servidor"].append(registro)
-            elif not working:
-                resumo[grupo_raiz]["offline"].append(registro)
-            elif config_gravar and not gravando:
-                registro["fps_atual"] = fps
-                resumo[grupo_raiz]["falso_online_sem_gravacao"].append(registro)
-            else:
-                resumo[grupo_raiz]["online_e_gravando"] += 1
-                if config_gravar and dias_gravados < min_dias_retencao:
-                    resumo[grupo_raiz]["alerta_baixa_retencao"].append(registro)
+                evento = EventoTelemetria(
+                    servidor=servidor_nome,
+                    unidade=info_grupo["caminho_completo"],
+                    grupo_raiz=grupo_raiz,
+                    camera_id=meta["id"],
+                    camera_nome=nome,
+                    status_anterior=status_ant,
+                    status_atual=status_atual,
+                    dias_gravados=dias_gravados,
+                    duracao_estado_minutos=mins_estado,
+                    tempo_formatado=tempo_fmt,
+                    mudou_agora=mudou_agora,
+                )
+
+                if mudou_agora:
+                    eventos_delta.append(evento.model_dump(mode="json"))
+
+                resumo[grupo_raiz]["total_monitoradas"] += 1
+
+                registro = {
+                    "camera": nome,
+                    "descricao": meta["descricao"],
+                    "unidade_grupo": info_grupo["caminho_completo"],
+                    "grupo_id": grupo_id,
+                    "total_cameras_no_grupo": totais_por_grupo[grupo_id],
+                    "modelo": meta["modelo"],
+                    "dias_gravados": dias_gravados,
+                    "dias_estimados_meta": dias_estimados,
+                    "horas_gravadas": horas_gravadas,
+                    "tempo_no_estado_min": mins_estado,
+                    "tempo_formatado": tempo_fmt,
+                    "mudou_agora": mudou_agora,
+                }
+
+                if status_atual == "DESATIVADA":
+                    resumo[grupo_raiz]["desativadas_no_servidor"].append(registro)
+                elif status_atual == "OFFLINE":
+                    resumo[grupo_raiz]["offline"].append(registro)
+                elif status_atual == "FALSO_ONLINE":
+                    registro["fps_atual"] = fps
+                    resumo[grupo_raiz]["falso_online_sem_gravacao"].append(registro)
+                else:
+                    resumo[grupo_raiz]["online_e_gravando"] += 1
+                    if status_atual == "RETENCAO_BAIXA":
+                        resumo[grupo_raiz]["alerta_baixa_retencao"].append(registro)
+        finally:
+            store.fechar()
 
         for grp in resumo:
             resumo[grp]["alerta_baixa_retencao"].sort(key=lambda x: x["dias_gravados"])
+            resumo[grp]["offline"].sort(key=lambda x: (-int(x["mudou_agora"]), -x["tempo_no_estado_min"]))
 
         saida = {
             "servidor": servidor_nome,
             "parametro_min_dias_retencao": min_dias_retencao,
+            "total_mudancas_desde_ultima_coleta": len(eventos_delta),
+            "mudancas_recentes": eventos_delta,
             "grupos_monitorados": dict(resumo),
         }
         return json.dumps(saida, ensure_ascii=False, indent=2)

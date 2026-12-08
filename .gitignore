@@ -24,3 +24,5 @@ boletim_*.html
 # Modelos locais temporários e dumps brutos de API
 Modelfile*
 *.json
+
+data/
