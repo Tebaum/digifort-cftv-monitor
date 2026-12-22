@@ -7,6 +7,7 @@ from confluent_kafka import Consumer, KafkaError
 from crewai.project.crew_loader import load_crew
 from tools.digifort_api import DigifortStatusTool
 from tools.dashboard_html import gerar_dashboard_html
+from tools.notificador_telegram import enviar_alerta_telegram
 
 
 def _criar_consumer() -> Consumer:
@@ -64,8 +65,15 @@ def _atualizar_dashboard(parecer_ia_md: str, data_hora: str):
 def escutar_eventos(janela_segundos: float = 5.0, max_lote: int = 100):
     load_dotenv()
     topico = os.getenv("KAFKA_TOPIC", "cftv.telemetria")
+    modelo_ativo = os.getenv("MODEL", "LLM configurado")
     consumer = _criar_consumer()
     consumer.subscribe([topico])
+
+    ultimo_parecer_md = (
+        "### Status do Lote\n"
+        "Nenhum incidente crítico registrado neste lote. "
+        "As câmeras recuperadas já foram atualizadas no painel."
+    )
 
     print(f"Consumer NOC ativo no grupo '{os.getenv('KAFKA_GROUP_ID', 'cg-crewai-noc')}' escutando '{topico}'...")
     print(f"Modo Micro-Batching: janela de {janela_segundos}s | Commit manual ativo (Ctrl+C para encerrar)...\n")
@@ -105,6 +113,8 @@ def escutar_eventos(janela_segundos: float = 5.0, max_lote: int = 100):
             for rec in recuperacoes:
                 print(f"   [OK] Recuperação: {rec.get('camera_nome')} ({rec.get('unidade')}) voltou para ONLINE.")
 
+            agora = datetime.now().strftime("%d/%m/%Y - %H:%M")
+
             if incidentes:
                 payload_lote = {
                     "total_incidentes_no_lote": len(incidentes),
@@ -112,8 +122,7 @@ def escutar_eventos(janela_segundos: float = 5.0, max_lote: int = 100):
                     "recuperacoes_recentes": [r.get("camera_nome") for r in recuperacoes],
                 }
 
-                print(f" -> Acionando CrewAI (qwen3:8b) para correlacionar {len(incidentes)} incidente(s) em lote...")
-                agora = datetime.now().strftime("%d/%m/%Y - %H:%M")
+                print(f" -> Acionando CrewAI ({modelo_ativo}) para correlacionar {len(incidentes)} incidente(s) em lote...")
 
                 try:
                     crew, _ = load_crew("crew.jsonc")
@@ -124,15 +133,33 @@ def escutar_eventos(janela_segundos: float = 5.0, max_lote: int = 100):
                         }
                     )
                     parecer_md = str(resultado.raw)
+                    ultimo_parecer_md = parecer_md
                     print("\n--- DIAGNÓSTICO CONSOLIDADO DO LOTE (NOC) ---")
                     print(parecer_md)
                     print("---------------------------------------------\n")
                     _atualizar_dashboard(parecer_md, agora)
+                    enviar_alerta_telegram(
+                        f"🚨 [NOC DIGIFORT - {agora}]\n"
+                        f"Incidentes no lote: {len(incidentes)} | Recuperações: {len(recuperacoes)}\n\n"
+                        f"{parecer_md}"
+                    )
                 except Exception as e:
                     print(f"[ERRO LLM] Falha ao processar lote ({type(e).__name__}): {e}")
+            elif recuperacoes:
+                nomes_recuperadas = ", ".join(r.get("camera_nome", "N/A") for r in recuperacoes)
+                print(f" -> Sem novos incidentes. Atualizando dashboard com recuperações (sem acionar LLM)...")
+                _atualizar_dashboard(
+                    f"{ultimo_parecer_md}\n\n---\n**Recuperações recentes ({agora}):** {nomes_recuperadas}.",
+                    agora,
+                )
+                enviar_alerta_telegram(
+                    f"✅ [NOC DIGIFORT - {agora}]\n"
+                    f"Recuperação de câmera(s): {nomes_recuperadas} voltaram para ONLINE."
+                )
 
             # Confirma o offset no Kafka somente após processar todo o lote com segurança
             consumer.commit(asynchronous=False)
+            print(" -> Offset confirmado no Kafka. Aguardando próximo lote...\n")
 
     except KeyboardInterrupt:
         print("\nEncerrando Consumer NOC com segurança...")

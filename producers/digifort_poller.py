@@ -1,3 +1,5 @@
+import sys
+import time
 import os
 import json
 from dotenv import load_dotenv
@@ -56,9 +58,36 @@ def publicar_ciclo_telemetria(producer: Producer, topic: str):
     producer.flush(timeout=10)
 
 
-if __name__ == "__main__":
+def executar_uma_vez():
     load_dotenv()
-    topico = os.getenv("KAFKA_TOPIC", "cftv.telemetria")
-    prod = _criar_producer()
-    print(f"Iniciando Producer Digifort -> Tópico '{topico}'...")
-    publicar_ciclo_telemetria(prod, topico)
+    topic = os.getenv("KAFKA_TOPIC", "cftv.telemetria")
+    producer = _criar_producer()
+    print(f"Iniciando Producer Digifort -> Tópico '{topic}'...")
+    publicar_ciclo_telemetria(producer, topic)
+
+
+def executar_continuo():
+    load_dotenv()
+    topic = os.getenv("KAFKA_TOPIC", "cftv.telemetria")
+    intervalo = int(os.getenv("POLL_INTERVAL_SECONDS", "120"))
+    producer = _criar_producer()
+
+    print(f"Producer Digifort em modo contínuo (--headless) -> Tópico '{topic}' | Intervalo: {intervalo}s (Ctrl+C para encerrar)...")
+    try:
+        while True:
+            try:
+                publicar_ciclo_telemetria(producer, topic)
+            except Exception as e:
+                print(f"[ERRO CICLO] Falha inesperada na coleta ({type(e).__name__}): {e}")
+            time.sleep(intervalo)
+    except KeyboardInterrupt:
+        print("\nEncerrando Producer Digifort com segurança...")
+    finally:
+        producer.flush(timeout=10)
+
+
+if __name__ == "__main__":
+    if "--headless" in sys.argv:
+        executar_continuo()
+    else:
+        executar_uma_vez()
