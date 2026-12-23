@@ -8,6 +8,14 @@ from crewai.project.crew_loader import load_crew
 from tools.digifort_api import DigifortStatusTool
 from tools.dashboard_html import gerar_dashboard_html
 from tools.notificador_telegram import enviar_alerta_telegram
+from crewai import LLM
+
+def _criar_llm_rapido() -> LLM:
+    return LLM(
+        model=os.getenv("MODEL", "openai/nvidia/nemotron-3.5-lightning-30b-a3b"),
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        timeout=60,
+    )
 
 
 def _criar_consumer() -> Consumer:
@@ -16,6 +24,7 @@ def _criar_consumer() -> Consumer:
         "group.id": os.getenv("KAFKA_GROUP_ID", "cg-crewai-noc"),
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,  # Commit manual somente após concluir a análise
+        "max.poll.interval.ms": 600000,
     }
     api_key = os.getenv("KAFKA_API_KEY")
     api_secret = os.getenv("KAFKA_API_SECRET")
@@ -126,6 +135,10 @@ def escutar_eventos(janela_segundos: float = 5.0, max_lote: int = 100):
 
                 try:
                     crew, _ = load_crew("crew.jsonc")
+                    llm_config = _criar_llm_rapido()
+                    for agent in crew.agents:
+                        agent.llm = llm_config
+
                     resultado = crew.kickoff(
                         inputs={
                             "data_hora_atual": agora,
